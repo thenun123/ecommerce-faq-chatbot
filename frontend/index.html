@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShopBot — AI E-commerce Assistant</title>
+    <meta name="description" content="Smart FAQ chatbot powered by hybrid RAG search and Groq AI for instant e-commerce customer support." />
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+
+    <!-- Styles -->
+    <link rel="stylesheet" href="styles.css" />
+
+    <!-- React + Framer Motion via CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/framer-motion@11.0.3/dist/framer-motion.js" crossorigin></script>
+</head>
+<body>
+    <div id="root">
+        <div style="display: flex; justify-content: center; align-items: center; height: 100vh; font-family: sans-serif; color: #888; background: #0a0a0f;">
+            <div style="text-align: center;">
+                <div style="font-size: 32px; margin-bottom: 15px;">🛍️</div>
+                <div style="font-size: 14px; letter-spacing: 1px; text-transform: uppercase; color: #6c5ce7;">Initializing ShopBot Engine...</div>
+                <div id="connection-status" style="font-size: 11px; margin-top: 10px; color: #444;">Connecting to backend...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Integrated App Script -->
+    <script type="text/babel">
+        const { useState, useRef, useEffect, useCallback } = React;
+
+        // Correct way to access Framer Motion from CDN
+        const motion = window.Motion ? window.Motion.motion : null;
+        const AnimatePresence = window.Motion ? window.Motion.AnimatePresence : null;
+
+        // Fallback if framer-motion doesn't load
+        const M = motion || {
+            div: (props) => React.createElement('div', props),
+            button: (props) => React.createElement('button', props),
+            span: (props) => React.createElement('span', props),
+            h1: (props) => React.createElement('h1', props),
+            p: (props) => React.createElement('p', props),
+        };
+
+        const AP = AnimatePresence || (({children}) => React.createElement(React.Fragment, null, children));
+
+        const API_BASE = window.location.origin;
+
+        // ── Category Colors ──────────────────────────────────────
+        const CATEGORY_COLORS = {
+            "Orders": "#74b9ff",
+            "Shipping": "#55efc4",
+            "Returns & Refunds": "#fd79a8",
+            "Payments": "#fdcb6e",
+            "Products": "#a29bfe",
+            "Account": "#ff7675",
+            "Promotions": "#e17055",
+        };
+
+        const CATEGORY_ICONS = {
+            "Orders": "📦",
+            "Shipping": "🚚",
+            "Returns & Refunds": "↩️",
+            "Payments": "💳",
+            "Products": "🏷️",
+            "Account": "👤",
+            "Promotions": "🎉",
+        };
+
+        // ── Suggestion Cards ─────────────────────────────────────
+        const SUGGESTIONS = [
+            { icon: "🚚", text: "What are the shipping options and costs?" },
+            { icon: "↩️", text: "How do I return an item?" },
+            { icon: "💳", text: "What payment methods do you accept?" },
+            { icon: "📦", text: "How can I track my order?" },
+            { icon: "🎉", text: "Do you have a loyalty program?" },
+            { icon: "🏷️", text: "How do I find the right size?" },
+        ];
+
+        // ── Simple Markdown-like Renderer ────────────────────────
+        function renderMarkdown(text) {
+            if (!text) return null;
+            const lines = text.split('\n');
+            const elements = [];
+            let currentList = [];
+            let listType = null;
+            const flushList = () => {
+                if (currentList.length > 0) {
+                    const tag = listType === 'ol' ? 'ol' : 'ul';
+                    elements.push(
+                        React.createElement(tag, { key: `list-${elements.length}` },
+                            currentList.map((item, i) => React.createElement('li', { key: i }, item))
+                        )
+                    );
+                    currentList = [];
+                    listType = null;
+                }
+            };
+            lines.forEach((line, idx) => {
+                const trimmed = line.trim();
+                if (!trimmed) { flushList(); return; }
+                const bulletMatch = trimmed.match(/^[-*•]\s+(.+)/);
+                if (bulletMatch) {
+                    if (listType !== 'ul') flushList();
+                    listType = 'ul';
+                    currentList.push(formatInline(bulletMatch[1]));
+                    return;
+                }
+                const numMatch = trimmed.match(/^\d+[.)]\s+(.+)/);
+                if (numMatch) {
+                    if (listType !== 'ol') flushList();
+                    listType = 'ol';
+                    currentList.push(formatInline(numMatch[1]));
+                    return;
+                }
+                flushList();
+                elements.push(React.createElement('p', { key: `p-${idx}` }, formatInline(trimmed)));
+            });
+            flushList();
+            return elements;
+        }
+
+        function formatInline(text) {
+            const parts = [];
+            const regex = /\*\*(.+?)\*\*/g;
+            let lastIndex = 0;
+            let match;
+            let keyIdx = 0;
+            while ((match = regex.exec(text)) !== null) {
+                if (match.index > lastIndex) { parts.push(text.slice(lastIndex, match.index)); }
+                parts.push(React.createElement('strong', { key: `b-${keyIdx++}` }, match[1]));
+                lastIndex = regex.lastIndex;
+            }
+            if (lastIndex < text.length) { parts.push(text.slice(lastIndex)); }
+            return parts.length > 0 ? parts : text;
+        }
+
+        function TypingIndicator() {
+            return React.createElement(M.div, {
+                className: "typing-indicator",
+                initial: { opacity: 0, y: 10 },
+                animate: { opacity: 1, y: 0 },
+                exit: { opacity: 0, y: -10 },
+                transition: { duration: 0.3 },
+            },
+                React.createElement('div', { className: "message__avatar" }, "🤖"),
+                React.createElement('div', { className: "typing-dots" },
+                    React.createElement('div', { className: "typing-dot" }),
+                    React.createElement('div', { className: "typing-dot" }),
+                    React.createElement('div', { className: "typing-dot" }),
+                )
+            );
+        }
+
+        function SourceBadge({ source, index }) {
+            const color = CATEGORY_COLORS[source.category] || "#a29bfe";
+            return React.createElement(M.div, {
+                className: "source-badge",
+                initial: { opacity: 0, scale: 0.8 },
+                animate: { opacity: 1, scale: 1 },
+                transition: { delay: index * 0.1, duration: 0.2 },
+                title: source.question,
+            },
+                React.createElement('span', { className: "source-badge__dot", style: { background: color } }),
+                React.createElement('span', null, source.category),
+                React.createElement('span', { className: "source-badge__score" }, `${Math.round(source.hybrid_score * 100)}%`)
+            );
+        }
+
+        function MessageBubble({ message, index }) {
+            const isUser = message.role === "user";
+            return React.createElement(M.div, {
+                className: `message message--${isUser ? 'user' : 'bot'}`,
+                initial: { opacity: 0, y: 20, scale: 0.95 },
+                animate: { opacity: 1, y: 0, scale: 1 },
+                transition: { duration: 0.4, delay: index * 0.05, type: "spring", stiffness: 200, damping: 20 },
+            },
+                React.createElement('div', { className: "message__avatar" }, isUser ? "👤" : "🤖"),
+                React.createElement('div', { className: "message__content" },
+                    React.createElement('div', { className: "message__bubble" }, isUser ? message.content : renderMarkdown(message.content)),
+                    !isUser && message.sources && message.sources.length > 0 &&
+                        React.createElement('div', { className: "message__sources" },
+                            message.sources.map((src, i) => React.createElement(SourceBadge, { key: i, source: src, index: i }))
+                        ),
+                    !isUser && message.metadata &&
+                        React.createElement('div', { className: "message__meta" },
+                            React.createElement('span', null, `⚡ ${message.metadata.total_time_ms}ms`),
+                            React.createElement('span', null, `🔍 ${message.metadata.retrieval_time_ms}ms retrieval`),
+                            React.createElement('span', null, `🧠 ${message.metadata.generation_time_ms}ms generation`),
+                        )
+                )
+            );
+        }
+
+        function WelcomeScreen({ onSuggestionClick }) {
+            return React.createElement(M.div, {
+                className: "welcome",
+                initial: { opacity: 0 },
+                animate: { opacity: 1 },
+                exit: { opacity: 0, scale: 0.95 },
+                transition: { duration: 0.5 },
+            },
+                React.createElement(M.div, { className: "welcome__icon", initial: { scale: 0, rotate: -180 }, animate: { scale: 1, rotate: 0 }, transition: { type: "spring", stiffness: 200, delay: 0.2 } }, "🛍️"),
+                React.createElement(M.h1, { className: "welcome__title", initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 }, transition: { delay: 0.4 } }, "Welcome to ShopBot"),
+                React.createElement(M.p, { className: "welcome__subtitle", initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 }, transition: { delay: 0.5 } }, "Your AI-powered e-commerce assistant. Ask me anything about orders, shipping, returns, payments, and more."),
+                React.createElement(M.div, { className: "welcome__suggestions", initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 }, transition: { delay: 0.6 } },
+                    SUGGESTIONS.map((s, i) => 
+                        React.createElement(M.button, {
+                            key: i, className: "suggestion-card", onClick: () => onSuggestionClick(s.text),
+                            whileHover: { scale: 1.03 }, whileTap: { scale: 0.97 },
+                            initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 }, transition: { delay: 0.7 + i * 0.08 },
+                        },
+                            React.createElement('div', { className: "suggestion-card__icon" }, s.icon),
+                            React.createElement('div', { className: "suggestion-card__text" }, s.text),
+                        )
+                    )
+                )
+            );
+        }
+
+        function Sidebar({ onCategoryClick }) {
+            const categories = Object.entries(CATEGORY_COLORS);
+            const pipeline = [
+                { label: "BM25 Sparse Search", cls: "pipeline-dot--bm25" },
+                { label: "TF-IDF Semantic Search", cls: "pipeline-dot--semantic" },
+                { label: "Hybrid Score Fusion", cls: "pipeline-dot--hybrid" },
+                { label: "Groq LLM Generation", cls: "pipeline-dot--groq" },
+            ];
+            return React.createElement('aside', { className: "sidebar" },
+                React.createElement('div', { className: "sidebar__header" },
+                    React.createElement('div', { className: "sidebar__logo" },
+                        React.createElement(M.div, { className: "sidebar__logo-icon", whileHover: { rotate: 15, scale: 1.1 }, transition: { type: "spring", stiffness: 300 } }, "🛍️"),
+                        React.createElement('span', { className: "sidebar__logo-text" }, "ShopBot"),
+                    ),
+                    React.createElement('p', { className: "sidebar__subtitle" }, "Hybrid RAG • Groq AI"),
+                ),
+                React.createElement('div', { className: "pipeline-section" },
+                    React.createElement('div', { className: "pipeline-title" }, "RAG Pipeline"),
+                    pipeline.map((step, i) => 
+                        React.createElement(M.div, { key: i, className: "pipeline-step", initial: { opacity: 0, x: -20 }, animate: { opacity: 1, x: 0 }, transition: { delay: 0.3 + i * 0.1 } },
+                            React.createElement('div', { className: `pipeline-dot ${step.cls}` }),
+                            React.createElement('span', { className: "pipeline-label" }, step.label),
+                        )
+                    ),
+                ),
+                React.createElement('div', { className: "categories-section" },
+                    React.createElement('div', { className: "categories-title" }, "FAQ Categories"),
+                    categories.map(([name, color], i) => 
+                        React.createElement(M.button, {
+                            key: name, className: "category-chip", onClick: () => onCategoryClick(name),
+                            whileHover: { scale: 1.05 }, whileTap: { scale: 0.95 },
+                            initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 }, transition: { delay: 0.6 + i * 0.05 },
+                        },
+                            React.createElement('span', { className: "category-chip__dot", style: { background: color } }),
+                            CATEGORY_ICONS[name] || "📋", " ", name,
+                        )
+                    ),
+                ),
+                React.createElement('div', { className: "sidebar__footer" },
+                    React.createElement('div', { className: "sidebar__status" }),
+                    React.createElement('span', { className: "sidebar__status-text" }, "Groq llama-3.3-70b • Online"),
+                )
+            );
+        }
+
+        function App() {
+            const [messages, setMessages] = useState([]);
+            const [input, setInput] = useState("");
+            const [isLoading, setIsLoading] = useState(false);
+            const [error, setError] = useState(null);
+            const messagesEndRef = useRef(null);
+            const textareaRef = useRef(null);
+            
+            useEffect(() => {
+                // Check backend health on mount
+                fetch(`${API_BASE}/health`)
+                    .then(r => r.json())
+                    .then(data => console.log("Backend connection verified:", data))
+                    .catch(err => {
+                        console.error("Backend unreachable:", err);
+                        setError("⚠️ Cannot connect to the AI backend. Is the server running?");
+                    });
+            }, []);
+
+            const scrollToBottom = useCallback(() => {
+                if (messagesEndRef.current) { messagesEndRef.current.scrollIntoView({ behavior: "smooth" }); }
+            }, []);
+            
+            useEffect(() => { scrollToBottom(); }, [messages, isLoading, scrollToBottom]);
+            
+            useEffect(() => {
+                if (textareaRef.current) {
+                    textareaRef.current.style.height = "24px";
+                    textareaRef.current.style.height = textareaRef.current.scrollHeight + "px";
+                }
+            }, [input]);
+            
+            const sendMessage = useCallback(async (text) => {
+                const query = (text || input).trim();
+                if (!query || isLoading) return;
+                setInput(""); setError(null);
+                const userMsg = { role: "user", content: query };
+                setMessages(prev => [...prev, userMsg]);
+                setIsLoading(true);
+                try {
+                    const chatHistory = messages.slice(-6).map(m => ({ role: m.role, content: m.content }));
+                    const response = await fetch(`${API_BASE}/chat`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ query: query, chat_history: chatHistory, top_k: 3 }),
+                    });
+                    if (!response.ok) { throw new Error(`Server error: ${response.status}`); }
+                    const data = await response.json();
+                    setMessages(prev => [...prev, {
+                        role: "assistant", content: data.response, sources: data.sources, metadata: data.metadata,
+                    }]);
+                } catch (err) {
+                    console.error("Chat error:", err);
+                    setError(`Failed to get response. (Check Groq API key in .env)`);
+                    setMessages(prev => prev.slice(0, -1));
+                } finally { setIsLoading(false); }
+            }, [input, isLoading, messages]);
+            
+            const handleKeyDown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } };
+            const handleSuggestionClick = (text) => { sendMessage(text); };
+            const handleCategoryClick = (category) => { sendMessage(`What can you tell me about ${category}?`); };
+            const clearChat = () => { setMessages([]); setError(null); };
+            const hasMessages = messages.length > 0;
+            
+            return React.createElement('div', null,
+                React.createElement('div', { className: "bg-pattern" },
+                    React.createElement('div', { className: "bg-orb bg-orb--1" }),
+                    React.createElement('div', { className: "bg-orb bg-orb--2" }),
+                    React.createElement('div', { className: "bg-orb bg-orb--3" }),
+                ),
+                React.createElement('div', { className: "bg-grid" }),
+                React.createElement('div', { className: "app-container" },
+                    React.createElement(Sidebar, { onCategoryClick: handleCategoryClick }),
+                    React.createElement('main', { className: "chat-main" },
+                        React.createElement('div', { className: "chat-header" },
+                            React.createElement('div', { className: "chat-header__left" },
+                                React.createElement(M.div, { className: "chat-header__avatar", whileHover: { rotate: 20 }, transition: { type: "spring", stiffness: 300 } }, "🤖"),
+                                React.createElement('div', { className: "chat-header__info" },
+                                    React.createElement('h2', null, "ShopBot Assistant"),
+                                    React.createElement('p', null, "Hybrid RAG • BM25 + Semantic • Groq AI"),
+                                ),
+                            ),
+                            React.createElement('div', { className: "chat-header__actions" },
+                                hasMessages && React.createElement(M.button, { className: "header-btn", onClick: clearChat, whileHover: { scale: 1.05 }, whileTap: { scale: 0.95 } }, "🗑️ Clear Chat"),
+                            ),
+                        ),
+                        error && React.createElement(M.div, { className: "error-banner", initial: { opacity: 0, y: -10 }, animate: { opacity: 1, y: 0 } }, "⚠️ ", error),
+                        React.createElement('div', { className: "messages-container" },
+                            React.createElement(AP, { mode: "wait" }, !hasMessages && !isLoading && React.createElement(WelcomeScreen, { key: "welcome", onSuggestionClick: handleSuggestionClick })),
+                            React.createElement(AP, null, messages.map((msg, i) => React.createElement(MessageBubble, { key: `msg-${i}`, message: msg, index: i }))),
+                            React.createElement(AP, null, isLoading && React.createElement(TypingIndicator, { key: "typing" })),
+                            React.createElement('div', { ref: messagesEndRef }),
+                        ),
+                        React.createElement('div', { className: "input-area" },
+                            React.createElement('div', { className: "input-wrapper" },
+                                React.createElement('textarea', {
+                                    ref: textareaRef, value: input, onChange: (e) => setInput(e.target.value),
+                                    onKeyDown: handleKeyDown, placeholder: "Ask about orders, shipping, returns, payments...",
+                                    rows: 1, disabled: isLoading, id: "chat-input",
+                                }),
+                                React.createElement(M.button, {
+                                    className: "send-btn", onClick: () => sendMessage(), disabled: !input.trim() || isLoading,
+                                    whileHover: { scale: 1.1 }, whileTap: { scale: 0.9 }, id: "send-button",
+                                }, "➤"),
+                            ),
+                            React.createElement('p', { className: "input-hint" }, "Press Enter to send • Shift+Enter for new line"),
+                        ),
+                    ),
+                )
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById("root"));
+        root.render(React.createElement(App));
+    </script>
+</body>
+</html>
